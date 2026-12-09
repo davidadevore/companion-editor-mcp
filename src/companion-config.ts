@@ -7,6 +7,13 @@
  * resetControls takes a list of locations, entity option values are wrapped as
  * { value, isExpression }, triggers store `actions` and `condition`, feedback styling is
  * a list of style overrides on layer elements, and trigger event options are plain values.
+ * Button text and colours are set with controls.styles.updateOption (5.1.0
+ * companion/lib/Controls/StylesTrpcRouter.ts), the same call the web UI makes. The HTTP
+ * style endpoint is not used: on a layered button it changes nothing unless the button's
+ * canModifyStyleInApis option is on (off by default), yet still answers ok.
+ * Steps are added, duplicated and removed with controls.steps.add / duplicate / remove
+ * (5.1.0 companion/lib/Controls/StepsTrpcRouter.ts). Step ids are numeric strings; the
+ * steps run in numeric id order, and a new step gets the highest id plus one.
  * Everything Companion returns is validated; a mismatch fails closed.
  */
 import { randomBytes } from 'node:crypto';
@@ -17,16 +24,20 @@ import {
   COLUMN_MIN,
   CompanionError,
   CONNECTION_ID_RE,
+  HEX_COLOUR_RE,
   PAGE_MAX,
   PAGE_MIN,
   ROW_MAX,
   ROW_MIN,
+  SIZE_MAX,
+  SIZE_MIN,
+  STYLE_TEXT_MAX,
 } from './companion-client.js';
 import type { TrpcClient } from './trpc-client.js';
 
 /** Button control type in Companion 5.0.7. Older versions used 'button'. */
 export const BUTTON_CONTROL_TYPE = 'button-layered';
-export const DEFAULT_STEP_ID = '0';
+export const STEP_ID_RE = /^[0-9]{1,4}$/;
 export const PAGE_NAME_MAX = 64;
 export const MAX_PAGES_PER_CREATE = 10;
 export const ENTITY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -47,6 +58,14 @@ export const TRIGGER_NAME_MAX = 128;
 // Default layer element ids on a 5.x layered button.
 export const BACKGROUND_ELEMENT_ID = 'box0';
 export const TEXT_ELEMENT_ID = 'text0';
+/**
+ * How Companion 5.1.0 turns a legacy point size into a layered text fontsize
+ * (companion/lib/Resources/ConvertLegacyStyleToElements.ts ParseLegacyStyle): "auto" is
+ * FONTSIZE_SHRINK_DEFAULT (100) with shrink on; a number is scaled by 2.1 (top bar shown,
+ * Companion's default) and rounded to 1 decimal place, with shrink off.
+ */
+export const FONTSIZE_AUTO = 100;
+export const TEXT_SIZE_SCALE = 2.1;
 
 const pagesInitSchema = z.object({
   type: z.literal('init'),
@@ -101,11 +120,13 @@ const buttonConfigSchema = z.object({
     .object({
       layers: z
         .array(
-          z.object({
-            id: z.string().max(128),
-            type: z.string().max(64),
-            name: z.string().max(256).optional(),
-          }),
+          z
+            .object({
+              id: z.string().max(128),
+              type: z.string().max(64),
+              name: z.string().max(256).optional(),
+            })
+            .catchall(z.unknown()),
         )
         .max(200)
         .optional(),
@@ -181,6 +202,86 @@ export interface TriggerSummary {
   readonly events: readonly TriggerEvent[];
   readonly conditions: readonly EntitySummary[];
   readonly actions: readonly EntitySummary[];
+}
+
+/** Button style as the tools take it: colours as "#rrggbb", size in points or "auto". */
+export interface ButtonStyle {
+  readonly text?: string;
+  readonly color?: string;
+  readonly bgcolor?: string;
+  readonly size?: number | 'auto';
+}
+
+/** One layer element property to set. */
+export interface StyleWrite {
+  readonly elementId: string;
+  readonly key: string;
+  readonly value: string | number | boolean;
+}
+
+export interface ButtonStyleResult {
+  readonly controlId: string;
+  readonly writes: readonly StyleWrite[];
+  /** `element.key` for each write Companion refused. */
+  readonly failed: readonly string[];
+  /** Writes Companion accepted but that read back with a different value. */
+  readonly mismatched: readonly { readonly property: string; readonly actual: unknown }[];
+}
+
+/**
+ * Turn a style into layer element writes on the default text0 and box0 layers. A literal
+ * backslash-n in the text becomes a line break. Throws on any invalid field.
+ */
+export function buildStyleWrites(style: ButtonStyle): StyleWrite[] {
+  const writes: StyleWrite[] = [];
+  if (style.text !== undefined) {
+    if (style.text.length > STYLE_TEXT_MAX) {
+      throw new CompanionError('malformed', 'style text is too long');
+    }
+    writes.push({
+      elementId: TEXT_ELEMENT_ID,
+      key: 'text',
+      value: style.text.replace(/\\n/g, '\n'),
+    });
+  }
+  if (style.color !== undefined) {
+    writes.push({
+      elementId: TEXT_ELEMENT_ID,
+      key: 'color',
+      value: hexToNumber(style.color, 'color'),
+    });
+  }
+  if (style.bgcolor !== undefined) {
+    writes.push({
+      elementId: BACKGROUND_ELEMENT_ID,
+      key: 'color',
+      value: hexToNumber(style.bgcolor, 'bgcolor'),
+    });
+  }
+  if (style.size !== undefined) {
+    const auto = style.size === 'auto';
+    if (
+      !auto &&
+      !(Number.isInteger(style.size) && style.size >= SIZE_MIN && style.size <= SIZE_MAX)
+    ) {
+      throw new CompanionError('malformed', 'size out of range');
+    }
+    const fontsize = auto ? FONTSIZE_AUTO : Number((style.size * TEXT_SIZE_SCALE).toFixed(1));
+    writes.push({ elementId: TEXT_ELEMENT_ID, key: 'fontsize', value: fontsize });
+    writes.push({ elementId: TEXT_ELEMENT_ID, key: 'fontsizeAllowShrink', value: auto });
+  }
+  if (writes.length === 0) {
+    throw new CompanionError('malformed', 'at least one style field is required');
+  }
+  return writes;
+}
+
+function hexToNumber(hex: string, label: string): number {
+  return Number.parseInt(assertPattern(hex, HEX_COLOUR_RE, label).slice(1), 16);
+}
+
+function unwrapStored(v: unknown): unknown {
+  return typeof v === 'object' && v !== null && 'value' in v ? v.value : v;
 }
 
 export interface LayerSummary {
@@ -548,6 +649,114 @@ export class CompanionConfigClient {
     return result !== false;
   }
 
+  /**
+   * Set button text, colours and font size on the default text0 and box0 layers, then read
+   * the button back and report any value that did not take. Returns undefined for an empty slot.
+   */
+  async setButtonStyle(
+    loc: ButtonLocation,
+    style: ButtonStyle,
+    auth: WriteAuthorisation,
+  ): Promise<ButtonStyleResult | undefined> {
+    requireButtonAuth(auth, loc, 'set button style');
+    const writes = buildStyleWrites(style);
+    const controlId = await this.resolveControlId(loc);
+    if (controlId === undefined) {
+      return undefined;
+    }
+    const safeId = assertPattern(controlId, CONTROL_ID_RE, 'control id');
+    const before = await this.#readLayers(safeId);
+    const missing = [...new Set(writes.map((w) => w.elementId))].filter((id) => !before.has(id));
+    if (missing.length > 0) {
+      throw new CompanionError(
+        'malformed',
+        `button has no ${missing.join(', ')} layer, edit it in Companion`,
+      );
+    }
+    const failed: string[] = [];
+    for (const w of writes) {
+      const result = await this.#trpc.call('mutation', 'controls.styles.updateOption', {
+        controlId: safeId,
+        elementId: w.elementId,
+        key: w.key,
+        value: { value: w.value, isExpression: false },
+      });
+      if (result === false) {
+        failed.push(`${w.elementId}.${w.key}`);
+      }
+    }
+    const after = await this.#readLayers(safeId);
+    const mismatched = writes
+      .filter((w) => !failed.includes(`${w.elementId}.${w.key}`))
+      .map((w) => ({
+        property: `${w.elementId}.${w.key}`,
+        expected: w.value,
+        actual: unwrapStored(after.get(w.elementId)?.[w.key]),
+      }))
+      .filter((m) => m.actual !== m.expected)
+      .map(({ property, actual }) => ({ property, actual }));
+    return { controlId: safeId, writes, failed, mismatched };
+  }
+
+  async #readLayers(controlId: string): Promise<Map<string, Record<string, unknown>>> {
+    const parsed = controlInitSchema.safeParse(
+      await this.#trpc.first('controls.watchControl', { controlId }),
+    );
+    if (!parsed.success) {
+      throw new CompanionError('malformed', 'Companion control snapshot had an unexpected shape');
+    }
+    return new Map((parsed.data.config.style?.layers ?? []).map((l) => [l.id, l]));
+  }
+
+  /** Add an empty step at the end. Returns the new step id, or undefined if Companion refused. */
+  async addStep(
+    loc: ButtonLocation,
+    controlId: string,
+    auth: WriteAuthorisation,
+  ): Promise<string | undefined> {
+    requireButtonAuth(auth, loc, 'add step');
+    const result = await this.#trpc.call('mutation', 'controls.steps.add', {
+      controlId: assertPattern(controlId, CONTROL_ID_RE, 'control id'),
+    });
+    if (result === false) {
+      return undefined;
+    }
+    if (typeof result !== 'string' || !STEP_ID_RE.test(result)) {
+      throw new CompanionError('malformed', 'Companion returned an unexpected step id');
+    }
+    return result;
+  }
+
+  /** Copy a step, with its actions and options, to a new step at the end. */
+  async duplicateStep(
+    loc: ButtonLocation,
+    controlId: string,
+    stepId: string,
+    auth: WriteAuthorisation,
+  ): Promise<boolean> {
+    requireButtonAuth(auth, loc, 'duplicate step');
+    const result = await this.#trpc.call('mutation', 'controls.steps.duplicate', {
+      controlId: assertPattern(controlId, CONTROL_ID_RE, 'control id'),
+      stepId: assertPattern(stepId, STEP_ID_RE, 'step id'),
+    });
+    return result === true;
+  }
+
+  /** Remove a step and its actions. Companion refuses to remove the last step. */
+  async removeStep(
+    loc: ButtonLocation,
+    controlId: string,
+    stepId: string,
+    auth: WriteAuthorisation,
+  ): Promise<boolean> {
+    requireButtonAuth(auth, loc, 'remove step');
+    const result = await this.#trpc.call('mutation', 'controls.steps.remove', {
+      controlId: assertPattern(controlId, CONTROL_ID_RE, 'control id'),
+      stepId: assertPattern(stepId, STEP_ID_RE, 'step id'),
+    });
+    return result === true;
+  }
+
   async listTriggers(): Promise<TriggerListItem[]> {
     const parsed = triggerListSchema.safeParse(await this.#trpc.first('controls.triggers.watch'));
     if (!parsed.success) {
@@ -824,4 +1033,14 @@ export function locateEntity(button: ButtonSummary, entityId: string): EntityLoc
     }
   }
   return undefined;
+}
+
+/** Step ids of a button in the order Companion runs them (numeric id order). */
+export function orderedStepIds(button: ButtonSummary): string[] {
+  return Object.keys(button.steps).sort((a, b) => Number(a) - Number(b));
+}
+
+/** The step id of the 1-based step number, or undefined if the button has fewer steps. */
+export function stepIdAt(button: ButtonSummary, step: number): string | undefined {
+  return Number.isInteger(step) && step >= 1 ? orderedStepIds(button)[step - 1] : undefined;
 }

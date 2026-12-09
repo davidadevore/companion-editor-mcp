@@ -96,6 +96,16 @@ describeIfBuilt('config-edit tools end to end over stdio against built dist', ()
     expect(textOf(edited)).toMatch(/2 of 2/);
     await pause();
 
+    const styled = await call('set_button_style', {
+      ...loc,
+      text: 'LIVE',
+      bgcolor: '#ff0000',
+      dry_run: false,
+    });
+    expect(styled.isError, textOf(styled)).toBeFalsy();
+    expect(textOf(styled)).toMatch(/read back and confirmed/);
+    await pause();
+
     const deleted = await call('delete_button', { ...loc, dry_run: false, confirm: true });
     expect(deleted.isError, textOf(deleted)).toBeFalsy();
     expect(trpc.controls.size).toBe(0);
@@ -119,6 +129,8 @@ describeIfBuilt('config-edit tools end to end over stdio against built dist', ()
       'controls.entities.setOption',
       'controls.entities.setOption',
       'controls.entities.remove',
+      'controls.styles.updateOption',
+      'controls.styles.updateOption',
       'controls.resetControls',
       'pages.insert',
     ]);

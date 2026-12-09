@@ -15,12 +15,9 @@ import {
   confirmSchema,
   connectionIdSchema,
   dryRunSchema,
-  hexColourSchema,
   pageSchema,
   rowSchema,
   stepSchema,
-  styleSizeSchema,
-  styleTextSchema,
   variableNameSchema,
   variableValueSchema,
 } from './schemas.js';
@@ -268,93 +265,6 @@ export function registerWriteTools(
                   ? `Companion reports no button at ${key}. Allowlist may be stale.`
                   : `set step ${String(step)} on "${entry.label}" at ${key}.`,
               data: { location: loc, step, label: entry.label, dryRun: false, sent: true, result },
-              dryRun: false,
-            };
-          },
-        );
-      },
-    ),
-  );
-
-  server.registerTool(
-    'set_button_style',
-    {
-      title: 'Set button style',
-      description:
-        'Change the text, text colour, background colour and/or font size of an allowlisted button. Colours are "#rrggbb". Size is 7 to 72 or "auto". At least one field is required. This changes the button appearance in Companion until it is changed again. Same gates as press_button.',
-      inputSchema: z
-        .object({
-          ...buttonInput,
-          text: styleTextSchema.optional(),
-          color: hexColourSchema.optional(),
-          bgcolor: hexColourSchema.optional(),
-          size: styleSizeSchema.optional(),
-          dry_run: dryRunSchema,
-          confirm: confirmSchema,
-        })
-        .strict()
-        .refine(
-          (v) =>
-            v.text !== undefined ||
-            v.color !== undefined ||
-            v.bgcolor !== undefined ||
-            v.size !== undefined,
-          'at least one of text, color, bgcolor, size is required',
-        ),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    },
-    guard(
-      ctx.logger,
-      'set_button_style',
-      async ({
-        page,
-        row,
-        column,
-        text,
-        color,
-        bgcolor,
-        size,
-        dry_run,
-        confirm,
-      }): Promise<ToolOutcome> => {
-        const loc = { page, row, column };
-        const key = locationKey(loc);
-        const style = {
-          ...(text === undefined ? {} : { text }),
-          ...(color === undefined ? {} : { color }),
-          ...(bgcolor === undefined ? {} : { bgcolor }),
-          ...(size === undefined ? {} : { size }),
-        };
-        const decision = evaluatePress(safety, loc, { confirm });
-        if (!decision.allowed) {
-          return refused(
-            decision.reason,
-            { location: loc, style, reason: decision.reason },
-            dry_run,
-          );
-        }
-        const entry = decision.entry;
-        if (dry_run) {
-          return {
-            summary: `DRY RUN: would POST /api/location/${key}/style with ${JSON.stringify(style)} for "${entry.label}". Nothing sent.`,
-            data: { location: loc, style, label: entry.label, dryRun: true, sent: false },
-            dryRun: true,
-          };
-        }
-        return performWrite(
-          'set_button_style',
-          `button ${key} style`,
-          { page, row, column, fields: Object.keys(style), confirm },
-          `about to set style on "${entry.label}" at ${key}`,
-          { location: loc, style, label: entry.label },
-          async () => {
-            const result = await ctx.client.setButtonStyle(loc, style, decision.auth);
-            return {
-              summary:
-                result === 'no_control'
-                  ? `Companion reports no button at ${key}. Allowlist may be stale.`
-                  : `set style on "${entry.label}" at ${key}.`,
-              data: { location: loc, style, label: entry.label, dryRun: false, sent: true, result },
               dryRun: false,
             };
           },

@@ -50,14 +50,6 @@ describeIfBuilt('every write tool end to end over stdio against built dist', () 
       await call('button_action', { page: 1, row: 0, column: 0, action: 'down', dry_run: false }),
       await call('button_action', { page: 1, row: 0, column: 0, action: 'up', dry_run: false }),
       await call('set_button_step', { page: 1, row: 0, column: 0, step: 2, dry_run: false }),
-      await call('set_button_style', {
-        page: 1,
-        row: 0,
-        column: 0,
-        text: 'LIVE',
-        bgcolor: '#ff0000',
-        dry_run: false,
-      }),
       await call('set_custom_variable', { name: 'cue', value: 'b', dry_run: false }),
       await call('connection_action', {
         id: 'abc',
@@ -80,7 +72,6 @@ describeIfBuilt('every write tool end to end over stdio against built dist', () 
       '/api/location/1/0/0/down',
       '/api/location/1/0/0/up',
       '/api/location/1/0/0/step?step=2',
-      '/api/location/1/0/0/style',
       '/api/custom-variable/cue/value',
       '/api/connections/abc/restart',
       '/api/surfaces/rescan',

@@ -7,6 +7,8 @@ export interface ToolOutcome {
   readonly data: Record<string, unknown>;
   readonly refused?: boolean;
   readonly dryRun?: boolean;
+  /** The write was sent but did not take as asked: reported as an error with its data. */
+  readonly failed?: boolean;
   /** Logged instead of summary when the summary carries data that should stay out of the audit log. */
   readonly logDetail?: string;
 }
@@ -17,7 +19,7 @@ export function toResult(outcome: ToolOutcome): CallToolResult {
   return {
     content: [{ type: 'text', text: outcome.summary }],
     structuredContent: outcome.data,
-    ...(outcome.refused === true ? { isError: true } : {}),
+    ...(outcome.refused === true || outcome.failed === true ? { isError: true } : {}),
   };
 }
 
@@ -53,7 +55,7 @@ export function guard<Args>(
       logger.log({
         tool,
         args,
-        outcome: outcome.refused === true ? 'refused' : 'ok',
+        outcome: outcome.refused === true ? 'refused' : outcome.failed === true ? 'error' : 'ok',
         allowed: outcome.refused !== true,
         ...(outcome.dryRun === undefined ? {} : { dryRun: outcome.dryRun }),
         detail: outcome.logDetail ?? outcome.summary,

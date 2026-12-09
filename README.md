@@ -207,26 +207,28 @@ Read tools work whenever the server runs. Write tools need `COMPANION_ALLOW_WRIT
 | `press_button`          | yes    | Press and release an allowlisted button                                           |
 | `button_action`         | yes    | `down`, `up`, `rotate_left` or `rotate_right` on an allowlisted button            |
 | `set_button_step`       | yes    | Set the current step (1-based) of a multi-step button                             |
-| `set_button_style`      | yes    | Change text, text colour, background colour and/or size                           |
 | `set_custom_variable`   | yes    | Set an allowlisted custom variable (text, 1 to 1000 characters)                   |
 | `connection_action`     | yes    | `restart`, `enable` or `disable` an allowlisted connection. Needs `confirm: true` |
 | `rescan_surfaces`       | yes    | Rescan for USB surfaces. Needs `"surfaces_rescan": true`                          |
 
 Every tool returns a one-line summary plus structured data. Refusals and errors come back as errors with a plain reason, never a stack trace. A press result of `ok` means Companion accepted the request, not that the device acted; confirm by reading a variable back.
 
-This covers every command in Companion's documented HTTP API. Commands that exist only on other transports (surface page changes on TCP/UDP) are not available.
+This covers every command in Companion's documented HTTP API except `style`, which does nothing on a Companion 5.1 layered button unless its "Allow APIs to modify style" option is on, yet still answers `ok`. Button text and colours are set with `set_button_style`, a config-edit tool below. Commands that exist only on other transports (surface page changes on TCP/UDP) are not available.
 
 ## Config-edit tools (experimental)
 
-Five more tools edit Companion's configuration instead of pressing things. They need **both** `COMPANION_ALLOW_WRITES=true` and `COMPANION_ALLOW_CONFIG_EDITS=true`.
+Six more tools edit Companion's configuration instead of pressing things. They need **both** `COMPANION_ALLOW_WRITES=true` and `COMPANION_ALLOW_CONFIG_EDITS=true`.
 
-| Tool            | What it does                                                                                                                                                                     |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get_button`    | Read a button's control id, type, feedbacks and actions with entity ids and options                                                                                              |
-| `create_button` | Create an empty button at an allowlisted slot. Replaces anything there, so needs `confirm: true`                                                                                 |
-| `delete_button` | Delete the button at an allowlisted slot. Needs `confirm: true`                                                                                                                  |
-| `update_button` | Apply operations in order: `add_action`, `add_feedback`, `set_options`, `remove_entity`, `set_feedback_style`, `remove_feedback_style`. Removing an entity needs `confirm: true` |
-| `create_page`   | Insert empty pages at a position. Needs `"pages_create": true` and `confirm: true`                                                                                               |
+| Tool               | What it does                                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_button`       | Read a button's control id, type, feedbacks and actions with entity ids and options                                                                                              |
+| `create_button`    | Create an empty button at an allowlisted slot. Replaces anything there, so needs `confirm: true`                                                                                 |
+| `delete_button`    | Delete the button at an allowlisted slot. Needs `confirm: true`                                                                                                                  |
+| `update_button`    | Apply operations in order: `add_action`, `add_feedback`, `set_options`, `remove_entity`, `set_feedback_style`, `remove_feedback_style`. Removing an entity needs `confirm: true` |
+| `create_page`      | Insert empty pages at a position. Needs `"pages_create": true` and `confirm: true`                                                                                               |
+| `set_button_style` | Set a button's text, text colour, background colour and/or size, then read it back. High risk buttons need `confirm: true`                                                       |
+
+**Button text and colours.** `set_button_style` writes the button's default `text0` (text, colour, size) and `box0` (background) layers, the same way the Companion editor does, then reads the button back. A value that did not take is reported as an error. `\n` in the text is a line break. `size` is 7 to 72 points, converted the way Companion converts a legacy size (times 2.1, assuming the top bar is shown), or `"auto"` (fit to the button).
 
 **Feedback colours.** `set_feedback_style` sets what a feedback changes on the button while it is active: `bgcolor` and `color` as `#rrggbb`, and `text`. They are stored as style overrides on the button's default `box0` (background) and `text0` (text) layers. Setting a property again replaces its override in place. `remove_feedback_style` takes `properties: ["bgcolor", "color", "text"]`. `get_button` shows each feedback's `styleOverrides` and the button's `layers`.
 
@@ -251,7 +253,9 @@ Tips:
 
 - Call `get_button` first so you know existing entity ids.
 - Action and feedback ids (for example `program`, `tally`) come from the connection module. `list_connections` gives the connection id.
-- New actions go to step 1, action set `down`, unless you pass `set: "up" | "rotate_left" | "rotate_right"`.
+- New actions go to step 1, action set `down`, unless you pass `step` (1-based, in the order the steps run) and/or `set: "up" | "rotate_left" | "rotate_right"`.
+- For a button that alternates on each press, use `add_step` (empty step at the end) or `duplicate_step` (copy of a step with its actions), then `add_action` with `step: 2`. Steps are re-read after each step operation, so this works in one `update_button` call. Companion will not remove a button's last step.
+- `set_options` stores `{ "value": "...", "isExpression": true }` as a Companion expression. Not every module evaluates expression options: behringer-wing 2.3.1 passes the raw expression to the action, which fails. Prefer two steps over an expression for toggles.
 - `update_button` does not change the button's own text or colours. Use `set_button_style`. It does set the colours a feedback applies (`set_feedback_style`).
 - Inserting a page renumbers the pages after it. Review the allowlist afterwards.
 

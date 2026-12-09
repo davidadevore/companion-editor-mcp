@@ -43,6 +43,10 @@ describe('structural invariants', () => {
     'removeEntity',
     'replaceStyleOverride',
     'removeStyleOverride',
+    'setButtonStyle',
+    'addStep',
+    'duplicateStep',
+    'removeStep',
   ];
 
   const triggerWriteMethods = [
@@ -130,7 +134,6 @@ describe('structural invariants', () => {
     'pressButton',
     'buttonAction',
     'setButtonStep',
-    'setButtonStyle',
     'setCustomVariable',
     'connectionAction',
     'rescanSurfaces',

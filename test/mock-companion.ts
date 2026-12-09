@@ -26,7 +26,6 @@ export class MockCompanion {
   readonly moduleVariables = new Map<string, unknown>();
   readonly buttons = new Set<string>();
   readonly steps = new Map<string, number>();
-  readonly styles = new Map<string, Record<string, unknown>>();
   connections: unknown[] = [];
   rescanFails = false;
   mode: MockMode = 'normal';
@@ -159,11 +158,6 @@ export class MockCompanion {
           this.steps.set(key, step);
           this.#send(res, 200, 'ok');
         }
-        return;
-      }
-      if (verb === 'style') {
-        this.styles.set(key, JSON.parse(body) as Record<string, unknown>);
-        this.#send(res, 200, 'ok');
         return;
       }
       this.#send(res, 404, '');

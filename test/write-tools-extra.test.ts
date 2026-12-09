@@ -16,7 +16,6 @@ beforeEach(() => {
   mock.requests.length = 0;
   mock.buttons.clear();
   mock.steps.clear();
-  mock.styles.clear();
   mock.rescanFails = false;
   mock.buttons.add('1/0/0');
   mock.buttons.add('1/3/7');
@@ -71,7 +70,6 @@ describe('with writes disabled, every write tool refuses and sends nothing', () 
   it.each([
     ['button_action', { page: 1, row: 0, column: 0, action: 'down', dry_run: false }],
     ['set_button_step', { page: 1, row: 0, column: 0, step: 2, dry_run: false }],
-    ['set_button_style', { page: 1, row: 0, column: 0, text: 'x', dry_run: false }],
     ['connection_action', { id: 'abc', action: 'restart', dry_run: false, confirm: true }],
     ['rescan_surfaces', { dry_run: false }],
   ])('%s', async (tool, args) => {
@@ -186,60 +184,6 @@ describe('set_button_step', () => {
       dry_run: false,
     });
     expect(r.isError).toBe(true);
-    expect(mock.requests).toHaveLength(0);
-  });
-});
-
-describe('set_button_style', () => {
-  beforeEach(async () => {
-    h = await startHarness(mock, { allowWrites: true });
-  });
-  it('sends only the given fields as JSON', async () => {
-    const r = await h.call('set_button_style', {
-      page: 1,
-      row: 0,
-      column: 0,
-      text: 'LIVE',
-      bgcolor: '#ff0000',
-      size: 'auto',
-      dry_run: false,
-    });
-    expect(r.isError).toBeFalsy();
-    expect(mock.styles.get('1/0/0')).toEqual({ text: 'LIVE', bgcolor: '#ff0000', size: 'auto' });
-    expect(mock.requests[0]?.contentType).toBe('application/json');
-  });
-  it('rejects no fields, bad colour, bad size, long text', async () => {
-    const none = await h.call('set_button_style', { page: 1, row: 0, column: 0, dry_run: false });
-    expect(none.isError).toBe(true);
-    const col = await h.call('set_button_style', {
-      page: 1,
-      row: 0,
-      column: 0,
-      color: 'red',
-      dry_run: false,
-    });
-    expect(col.isError).toBe(true);
-    const size = await h.call('set_button_style', {
-      page: 1,
-      row: 0,
-      column: 0,
-      size: 200,
-      dry_run: false,
-    });
-    expect(size.isError).toBe(true);
-    const long = await h.call('set_button_style', {
-      page: 1,
-      row: 0,
-      column: 0,
-      text: 'x'.repeat(201),
-      dry_run: false,
-    });
-    expect(long.isError).toBe(true);
-    expect(mock.requests).toHaveLength(0);
-  });
-  it('dry run shows the style', async () => {
-    const r = await h.call('set_button_style', { page: 1, row: 0, column: 0, text: 'x' });
-    expect(textOf(r)).toMatch(/DRY RUN.*"text":"x"/);
     expect(mock.requests).toHaveLength(0);
   });
 });

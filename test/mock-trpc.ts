@@ -47,7 +47,7 @@ interface Control {
     { action_sets: Record<string, Entity[]>; options: Record<string, unknown> }
   >;
   options: Record<string, unknown>;
-  style: { layers: { id: string; type: string; name: string }[] };
+  style: { layers: ({ id: string; type: string; name: string } & Record<string, unknown>)[] };
 }
 
 interface Page {
@@ -76,6 +76,10 @@ export class MockTrpc {
     'condition_true',
   ]);
   readonly knownConnections = new Set<string>(['conn1']);
+  /** Style keys the mock accepts but does not store, to exercise the read-back check. */
+  readonly ignoreStyleKeys = new Set<string>();
+  /** Style keys the mock refuses (returns false), as Companion does for an unknown element. */
+  readonly refuseStyleKeys = new Set<string>();
   mode: TrpcMockMode = 'normal';
   #http: Server | undefined;
   #wss: WebSocketServer | undefined;
@@ -94,6 +98,8 @@ export class MockTrpc {
     this.pages.length = 0;
     this.controls.clear();
     this.triggers.clear();
+    this.ignoreStyleKeys.clear();
+    this.refuseStyleKeys.clear();
     this.mode = 'normal';
     this.#nextId = 1;
     this.pages.push({ id: 'p1', name: 'Page 1', controls: {} });
@@ -116,8 +122,16 @@ export class MockTrpc {
       style: {
         layers: [
           { id: 'canvas', type: 'canvas', name: 'Canvas' },
-          { id: 'box0', type: 'box', name: 'Background' },
-          { id: 'text0', type: 'text', name: 'Text' },
+          { id: 'box0', type: 'box', name: 'Background', color: { value: 0, isExpression: false } },
+          {
+            id: 'text0',
+            type: 'text',
+            name: 'Text',
+            text: { value: '', isExpression: false },
+            color: { value: 16777215, isExpression: false },
+            fontsize: { value: 100, isExpression: false },
+            fontsizeAllowShrink: { value: true, isExpression: false },
+          },
         ],
       },
     });
@@ -389,6 +403,45 @@ export class MockTrpc {
           return false;
         }
         e.isInverted = i.isInverted;
+        return true;
+      }
+      case 'controls.steps.add':
+      case 'controls.steps.duplicate':
+      case 'controls.steps.remove': {
+        const c = this.controls.get(String(i.controlId));
+        if (c === undefined) {
+          return false;
+        }
+        const ids = Object.keys(c.steps);
+        const next = String(Math.max(...ids.map(Number)) + 1);
+        if (path === 'controls.steps.add') {
+          c.steps[next] = { action_sets: { down: [], up: [] }, options: {} };
+          return next;
+        }
+        const step = c.steps[String(i.stepId)];
+        if (step === undefined) {
+          return false;
+        }
+        if (path === 'controls.steps.duplicate') {
+          c.steps[next] = structuredClone(step);
+          return true;
+        }
+        if (ids.length === 1) {
+          return false;
+        }
+        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete -- mock store keyed by step id
+        delete c.steps[String(i.stepId)];
+        return true;
+      }
+      case 'controls.styles.updateOption': {
+        const c = this.controls.get(String(i.controlId));
+        const el = c?.style.layers.find((l) => l.id === i.elementId);
+        if (el === undefined || this.refuseStyleKeys.has(String(i.key))) {
+          return false;
+        }
+        if (!this.ignoreStyleKeys.has(String(i.key))) {
+          el[String(i.key)] = i.value;
+        }
         return true;
       }
       case 'controls.entities.replaceStyleOverride': {

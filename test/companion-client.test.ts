@@ -208,7 +208,7 @@ describe('pressButton', () => {
   });
 });
 
-describe('buttonAction, setButtonStep, setButtonStyle', () => {
+describe('buttonAction, setButtonStep', () => {
   it('posts each action to its documented path', async () => {
     mock.buttons.add('1/0/0');
     for (const a of ['down', 'up', 'rotate-left', 'rotate-right'] as const) {
@@ -227,9 +227,6 @@ describe('buttonAction, setButtonStep, setButtonStyle', () => {
     );
     await expect(client.buttonAction(low, 'down', cueAuth)).rejects.toThrow(/not authorised/);
     await expect(client.setButtonStep(low, 1, cueAuth)).rejects.toThrow(/not authorised/);
-    await expect(client.setButtonStyle(low, { text: 'x' }, cueAuth)).rejects.toThrow(
-      /not authorised/,
-    );
     expect(mock.requests).toHaveLength(0);
   });
   it('step uses a query string and surfaces Bad step', async () => {
@@ -238,21 +235,6 @@ describe('buttonAction, setButtonStep, setButtonStyle', () => {
     expect(mock.requests[0]?.path).toBe('/api/location/1/0/0/step?step=3');
     await expect(client.setButtonStep(low, 7, lowAuth)).rejects.toThrow(/Bad step/);
     await expect(client.setButtonStep(low, 0, lowAuth)).rejects.toThrow(CompanionError);
-  });
-  it('style validates fields locally and sends JSON', async () => {
-    mock.buttons.add('1/0/0');
-    expect(
-      await client.setButtonStyle(low, { text: 'A', color: '#00ff00', size: 14 }, lowAuth),
-    ).toBe('ok');
-    expect(mock.requests[0]?.body).toBe('{"text":"A","color":"#00ff00","size":14}');
-    await expect(client.setButtonStyle(low, {}, lowAuth)).rejects.toThrow(/at least one/);
-    await expect(client.setButtonStyle(low, { color: 'green' }, lowAuth)).rejects.toThrow(
-      CompanionError,
-    );
-    await expect(client.setButtonStyle(low, { size: 1 }, lowAuth)).rejects.toThrow(CompanionError);
-    await expect(client.setButtonStyle(low, { text: 'x'.repeat(201) }, lowAuth)).rejects.toThrow(
-      /too long/,
-    );
   });
 });
 

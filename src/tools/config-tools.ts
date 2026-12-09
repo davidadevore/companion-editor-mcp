@@ -6,10 +6,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
   BACKGROUND_ELEMENT_ID,
-  DEFAULT_STEP_ID,
+  buildStyleWrites,
   DEFINITION_ID_RE,
   ENTITY_ID_RE,
   locateEntity,
+  orderedStepIds,
+  stepIdAt,
   MAX_OPTIONS,
   newOverrideId,
   MAX_PAGES_PER_CREATE,
@@ -38,6 +40,8 @@ import {
   hexColourSchema,
   pageSchema,
   rowSchema,
+  styleSizeSchema,
+  styleTextSchema,
 } from './schemas.js';
 
 const entityIdSchema = z
@@ -55,7 +59,13 @@ const optionsSchema = z
 const actionSetSchema = z
   .enum(['down', 'up', 'rotate_left', 'rotate_right'])
   .default('down')
-  .describe('Which action set on step 1 the action belongs to (default down)');
+  .describe('Which action set of the step the action belongs to (default down)');
+const stepNumberSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(99)
+  .describe('Step number, 1-based, in the order the steps run (as in the Companion editor)');
 
 const operationSchema = z.discriminatedUnion('op', [
   z
@@ -63,10 +73,14 @@ const operationSchema = z.discriminatedUnion('op', [
       op: z.literal('add_action'),
       connection_id: connectionIdSchema,
       action_id: definitionIdSchema,
+      step: stepNumberSchema.default(1),
       set: actionSetSchema,
       options: optionsSchema.optional(),
     })
     .strict(),
+  z.object({ op: z.literal('add_step') }).strict(),
+  z.object({ op: z.literal('duplicate_step'), step: stepNumberSchema }).strict(),
+  z.object({ op: z.literal('remove_step'), step: stepNumberSchema }).strict(),
   z
     .object({
       op: z.literal('add_feedback'),
@@ -281,7 +295,7 @@ export function registerConfigTools(
     {
       title: 'Update button actions and feedbacks',
       description:
-        'Apply a list of operations, in order, to the button at an allowlisted page/row/column: add_action (to a step 1 action set), add_feedback, set_options on an existing entity, remove_entity, set_feedback_style (background colour, text colour and/or text the button shows while a feedback is active, as #rrggbb), remove_feedback_style. Call get_button first to learn entity ids and existing style overrides. Find action and feedback definition ids in the connection module documentation. To change text or colours use set_button_style instead. Each operation runs once; a failure stops the list and reports what was done. remove_entity is destructive and makes the whole call need confirm: true. dry_run defaults to true.' +
+        'Apply a list of operations, in order, to the button at an allowlisted page/row/column: add_action (to an action set of step 1, or of the 1-based step given), add_feedback, set_options on an existing entity, remove_entity, set_feedback_style (background colour, text colour and/or text the button shows while a feedback is active, as #rrggbb), remove_feedback_style, add_step (empty step at the end), duplicate_step (copy a step with its actions to the end), remove_step. Step numbers are 1-based in run order and are re-read after each step operation, so a later operation in the same list can use a step an earlier one made. An option value given as { "value": "<expression>", "isExpression": true } is stored as a Companion expression; whether it works depends on the connection module (behringer-wing 2.3.1 does not evaluate expression options and the action fails), so check the module first. Call get_button first to learn entity ids and existing style overrides. Find action and feedback definition ids in the connection module documentation. To change text or colours use set_button_style instead. Each operation runs once; a failure stops the list and reports what was done. remove_entity and remove_step are destructive and make the whole call need confirm: true. dry_run defaults to true.' +
         INTERNAL_API_NOTE,
       inputSchema: z
         .object({
@@ -299,7 +313,9 @@ export function registerConfigTools(
       async ({ page, row, column, operations, dry_run, confirm }): Promise<ToolOutcome> => {
         const loc = { page, row, column };
         const key = locationKey(loc);
-        const destructive = operations.some((o) => o.op === 'remove_entity');
+        const destructive = operations.some(
+          (o) => o.op === 'remove_entity' || o.op === 'remove_step',
+        );
         const decision = evaluateConfigEdit(safety, loc, { confirm, destructive });
         if (!decision.allowed) {
           return refused(decision.reason, { location: loc, reason: decision.reason }, dry_run);
@@ -319,7 +335,7 @@ export function registerConfigTools(
           `about to apply [${plan.join(', ')}] at ${key}`,
           { location: loc, operations: plan },
           async () => {
-            const button = await ctx.configClient.getButton(loc);
+            let button = await ctx.configClient.getButton(loc);
             if (button === undefined) {
               return {
                 summary: `no button at ${key}. Use create_button first.`,
@@ -330,6 +346,17 @@ export function registerConfigTools(
             const results: Record<string, unknown>[] = [];
             for (const op of operations) {
               const r = await applyOperation(op, button, loc);
+              if (
+                r.ok === true &&
+                (op.op === 'add_step' || op.op === 'duplicate_step' || op.op === 'remove_step')
+              ) {
+                const fresh = await ctx.configClient.getButton(loc);
+                if (fresh === undefined) {
+                  results.push({ op: op.op, ok: false, error: 'button disappeared' });
+                  break;
+                }
+                button = fresh;
+              }
               results.push(r);
               if (r.ok !== true) {
                 break;
@@ -361,8 +388,49 @@ export function registerConfigTools(
           const auth = decision.auth;
           const id = button.controlId;
           switch (op.op) {
+            case 'add_step': {
+              const stepId = await ctx.configClient.addStep(at, id, auth);
+              if (stepId === undefined) {
+                return { op: op.op, ok: false, error: 'Companion did not add the step' };
+              }
+              return { op: op.op, ok: true, step: orderedStepIds(button).length + 1, stepId };
+            }
+            case 'duplicate_step':
+            case 'remove_step': {
+              const stepId = stepIdAt(button, op.step);
+              if (stepId === undefined) {
+                return {
+                  op: op.op,
+                  ok: false,
+                  error: `button has ${String(orderedStepIds(button).length)} step(s), no step ${String(op.step)}`,
+                };
+              }
+              if (op.op === 'duplicate_step') {
+                const ok = await ctx.configClient.duplicateStep(at, id, stepId, auth);
+                return ok
+                  ? { op: op.op, ok, stepId, newStep: orderedStepIds(button).length + 1 }
+                  : { op: op.op, ok, stepId, error: 'Companion did not duplicate the step' };
+              }
+              const ok = await ctx.configClient.removeStep(at, id, stepId, auth);
+              return ok
+                ? { op: op.op, ok, stepId }
+                : {
+                    op: op.op,
+                    ok,
+                    stepId,
+                    error: 'Companion did not remove the step (a button keeps at least one)',
+                  };
+            }
             case 'add_action': {
-              const where: EntityLocation = { stepId: DEFAULT_STEP_ID, setId: op.set };
+              const stepId = stepIdAt(button, op.step);
+              if (stepId === undefined) {
+                return {
+                  op: op.op,
+                  ok: false,
+                  error: `button has ${String(orderedStepIds(button).length)} step(s), no step ${String(op.step)}. Use add_step first`,
+                };
+              }
+              const where: EntityLocation = { stepId, setId: op.set };
               const entityId = await ctx.configClient.addEntity(
                 at,
                 id,
@@ -565,6 +633,113 @@ export function registerConfigTools(
           }
           return failed;
         }
+      },
+    ),
+  );
+
+  server.registerTool(
+    'set_button_style',
+    {
+      title: 'Set button style',
+      description:
+        'Change the text, text colour, background colour and/or font size of an allowlisted button. Colours are "#rrggbb". Size is 7 to 72 points (converted the way Companion converts a legacy size) or "auto". \\n in the text is a line break. At least one field is required. Writes the button\'s text0 and box0 layers, then reads the button back and reports any value that did not take. Needs COMPANION_ALLOW_CONFIG_EDITS=true; high risk buttons need confirm: true. dry_run defaults to true.' +
+        INTERNAL_API_NOTE,
+      inputSchema: z
+        .object({
+          ...buttonInput,
+          text: styleTextSchema.optional(),
+          color: hexColourSchema.optional(),
+          bgcolor: hexColourSchema.optional(),
+          size: styleSizeSchema.optional(),
+          dry_run: dryRunSchema,
+          confirm: confirmSchema,
+        })
+        .strict()
+        .refine(
+          (v) =>
+            v.text !== undefined ||
+            v.color !== undefined ||
+            v.bgcolor !== undefined ||
+            v.size !== undefined,
+          'at least one of text, color, bgcolor, size is required',
+        ),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    guard(
+      ctx.logger,
+      'set_button_style',
+      async ({
+        page,
+        row,
+        column,
+        text,
+        color,
+        bgcolor,
+        size,
+        dry_run,
+        confirm,
+      }): Promise<ToolOutcome> => {
+        const loc = { page, row, column };
+        const key = locationKey(loc);
+        const style = {
+          ...(text === undefined ? {} : { text }),
+          ...(color === undefined ? {} : { color }),
+          ...(bgcolor === undefined ? {} : { bgcolor }),
+          ...(size === undefined ? {} : { size }),
+        };
+        const decision = evaluateConfigEdit(safety, loc, { confirm, destructive: false });
+        if (!decision.allowed) {
+          return refused(
+            decision.reason,
+            { location: loc, style, reason: decision.reason },
+            dry_run,
+          );
+        }
+        const writes = buildStyleWrites(style);
+        if (dry_run) {
+          return {
+            summary: `DRY RUN: would set ${writes.map((w) => `${w.elementId}.${w.key}=${JSON.stringify(w.value)}`).join(', ')} on "${decision.entry.label}" at ${key}. Nothing sent.`,
+            data: { location: loc, style, writes, dryRun: true, sent: false },
+            dryRun: true,
+          };
+        }
+        return performWrite(
+          'set_button_style',
+          `config ${key}`,
+          { page, row, column, fields: Object.keys(style), confirm },
+          `about to set style on "${decision.entry.label}" at ${key}`,
+          { location: loc, style },
+          async () => {
+            const result = await ctx.configClient.setButtonStyle(loc, style, decision.auth);
+            if (result === undefined) {
+              return {
+                summary: `no button at ${key}. Use create_button first.`,
+                data: { location: loc, dryRun: false, sent: false, found: false },
+                dryRun: false,
+              };
+            }
+            const problems = [
+              ...result.failed.map((p) => `${p} refused`),
+              ...result.mismatched.map(
+                (m) => `${m.property} reads back ${JSON.stringify(m.actual)}`,
+              ),
+            ];
+            const data = { location: loc, style, ...result, dryRun: false, sent: true };
+            if (problems.length > 0) {
+              return {
+                summary: `style on "${decision.entry.label}" at ${key} did not fully apply: ${problems.join('; ')}.`,
+                data,
+                dryRun: false,
+                failed: true,
+              };
+            }
+            return {
+              summary: `set style on "${decision.entry.label}" at ${key}, read back and confirmed.`,
+              data,
+              dryRun: false,
+            };
+          },
+        );
       },
     ),
   );

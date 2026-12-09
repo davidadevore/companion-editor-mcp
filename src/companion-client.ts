@@ -45,13 +45,6 @@ export type ConnectionAction = 'restart' | 'enable' | 'disable';
 export const CONNECTION_ACTIONS: readonly ConnectionAction[] = ['restart', 'enable', 'disable'];
 export type ConnectionActionResult = 'ok' | 'not_found' | 'inactive';
 
-export interface ButtonStyle {
-  readonly text?: string;
-  readonly color?: string;
-  readonly bgcolor?: string;
-  readonly size?: number | 'auto';
-}
-
 const connectionStatusSchema = z.object({
   category: z.string().max(64).nullable().optional(),
   level: z.string().max(64).nullable().optional(),
@@ -355,39 +348,6 @@ export class CompanionClient {
         status: 400,
       });
     }
-    return this.#buttonResult(res);
-  }
-
-  async setButtonStyle(
-    location: ButtonLocation,
-    style: ButtonStyle,
-    auth: WriteAuthorisation,
-  ): Promise<ButtonResult> {
-    requireAuth(auth instanceof WriteAuthorisation && auth.coversButton(location), 'set style');
-    const loc = assertLocation(location);
-    const body: Record<string, string | number> = {};
-    if (style.text !== undefined) {
-      if (style.text.length > STYLE_TEXT_MAX) {
-        throw new CompanionError('malformed', 'style text is too long');
-      }
-      body.text = style.text;
-    }
-    if (style.color !== undefined) {
-      body.color = assertPattern(style.color, HEX_COLOUR_RE, 'color');
-    }
-    if (style.bgcolor !== undefined) {
-      body.bgcolor = assertPattern(style.bgcolor, HEX_COLOUR_RE, 'bgcolor');
-    }
-    if (style.size !== undefined) {
-      body.size =
-        style.size === 'auto' ? 'auto' : assertInt(style.size, SIZE_MIN, SIZE_MAX, 'size');
-    }
-    if (Object.keys(body).length === 0) {
-      throw new CompanionError('malformed', 'at least one style field is required');
-    }
-    const res = await this.#request('POST', ['location', ...loc, 'style'], {
-      body: { contentType: 'application/json', text: JSON.stringify(body) },
-    });
     return this.#buttonResult(res);
   }
 

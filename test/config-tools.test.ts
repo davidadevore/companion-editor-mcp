@@ -43,6 +43,7 @@ describe('config tools refuse unless both flags are on', () => {
         },
       ],
       ['create_page', { as_page_number: 2, names: ['New'], dry_run: false, confirm: true }],
+      ['set_button_style', { ...low, text: 'x', dry_run: false }],
     ];
     for (const [tool, args] of calls) {
       const r = await h.call(tool, args);
@@ -303,5 +304,242 @@ describe('create_page', () => {
       confirm: true,
     });
     expect(tooMany.isError).toBe(true);
+  });
+});
+
+describe('set_button_style', () => {
+  beforeEach(async () => {
+    h = await startHarness(http, { allowWrites: true, allowConfigEdits: true, trpc });
+  });
+  const layer = (controlId: string, elementId: string): Record<string, unknown> | undefined =>
+    trpc.controls.get(controlId)?.style.layers.find((l) => l.id === elementId);
+
+  it('writes the text0 and box0 layers, reads back and confirms', async () => {
+    const id = trpc.addButton(1, 0, 0);
+    const r = await h.call('set_button_style', {
+      ...low,
+      text: 'MTX 4-5\\nDCA 1',
+      color: '#000000',
+      bgcolor: '#ff0000',
+      size: 'auto',
+      dry_run: false,
+    });
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(textOf(r)).toMatch(/read back and confirmed/);
+    expect(layer(id, 'text0')).toMatchObject({
+      text: { value: 'MTX 4-5\nDCA 1', isExpression: false },
+      color: { value: 0, isExpression: false },
+      fontsize: { value: 100, isExpression: false },
+      fontsizeAllowShrink: { value: true, isExpression: false },
+    });
+    expect(layer(id, 'box0')).toMatchObject({ color: { value: 0xff0000, isExpression: false } });
+    expect(trpc.calls.find((c) => c.path === 'controls.styles.updateOption')?.input).toEqual({
+      controlId: id,
+      elementId: 'text0',
+      key: 'text',
+      value: { value: 'MTX 4-5\nDCA 1', isExpression: false },
+    });
+    expect(mutations()).toHaveLength(5);
+    expect(h.logger.entries.filter((e) => e.outcome === 'attempt')).toHaveLength(1);
+  });
+
+  it('converts a point size the way Companion does', async () => {
+    const id = trpc.addButton(1, 0, 0);
+    const r = await h.call('set_button_style', { ...low, size: 14, dry_run: false });
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(layer(id, 'text0')).toMatchObject({
+      fontsize: { value: 29.4 },
+      fontsizeAllowShrink: { value: false },
+    });
+  });
+
+  it('reports a value that did not take as an error', async () => {
+    trpc.addButton(1, 0, 0);
+    trpc.ignoreStyleKeys.add('text');
+    const r = await h.call('set_button_style', { ...low, text: 'LIVE', dry_run: false });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/did not fully apply: text0.text reads back ""/);
+    expect(h.logger.entries.at(-1)).toMatchObject({ outcome: 'error' });
+  });
+
+  it('reports a refused write and still checks the rest', async () => {
+    const id = trpc.addButton(1, 0, 0);
+    trpc.refuseStyleKeys.add('color');
+    const r = await h.call('set_button_style', {
+      ...low,
+      text: 'ok',
+      bgcolor: '#00ff00',
+      dry_run: false,
+    });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/did not fully apply: box0.color refused\.$/);
+    expect(r.structuredContent).toMatchObject({ failed: ['box0.color'], mismatched: [] });
+    expect(layer(id, 'text0')).toMatchObject({ text: { value: 'ok' } });
+  });
+
+  it('refuses a button without the layer, and reports an empty slot', async () => {
+    const empty = await h.call('set_button_style', { ...low, text: 'x', dry_run: false });
+    expect(empty.structuredContent).toMatchObject({ found: false });
+    await h.close();
+    h = await startHarness(http, { allowWrites: true, allowConfigEdits: true, trpc });
+    const id = trpc.addButton(1, 0, 0);
+    const c = trpc.controls.get(id);
+    if (c !== undefined) {
+      c.style.layers = c.style.layers.filter((l) => l.id !== 'text0');
+    }
+    const r = await h.call('set_button_style', { ...low, text: 'x', dry_run: false });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/no text0 layer/);
+    expect(mutations()).toEqual([]);
+  });
+
+  it('dry run by default, gates and validation', async () => {
+    trpc.addButton(1, 0, 0);
+    const dry = await h.call('set_button_style', { ...low, text: 'x', bgcolor: '#0000ff' });
+    expect(textOf(dry)).toMatch(/DRY RUN: would set text0.text="x", box0.color=255/);
+    const highNoConfirm = await h.call('set_button_style', { ...high, text: 'x', dry_run: false });
+    expect(textOf(highNoConfirm)).toMatch(/requires confirm/);
+    const off = await h.call('set_button_style', {
+      page: 2,
+      row: 0,
+      column: 0,
+      text: 'x',
+      dry_run: false,
+    });
+    expect(textOf(off)).toMatch(/not on the allowlist/);
+    for (const bad of [
+      {},
+      { color: 'red' },
+      { size: 200 },
+      { text: 'x'.repeat(201) },
+      { text: 'x', extra: 1 },
+    ]) {
+      const r = await h.call('set_button_style', { ...low, ...bad, dry_run: false });
+      expect(r.isError, JSON.stringify(bad)).toBe(true);
+    }
+    expect(mutations()).toEqual([]);
+  });
+});
+
+describe('update_button steps', () => {
+  beforeEach(async () => {
+    h = await startHarness(http, { allowWrites: true, allowConfigEdits: true, trpc });
+  });
+  const stepIds = (id: string): string[] =>
+    Object.keys(trpc.controls.get(id)?.steps ?? {}).sort((a, b) => Number(a) - Number(b));
+
+  it('adds a step and an action to it in one call, step numbers are 1-based', async () => {
+    const id = trpc.addButton(1, 0, 0);
+    const r = await h.call('update_button', {
+      ...low,
+      operations: [
+        { op: 'add_step' },
+        { op: 'add_action', connection_id: 'conn1', action_id: 'mute', step: 2 },
+        { op: 'add_action', connection_id: 'conn1', action_id: 'unmute' },
+      ],
+      dry_run: false,
+    });
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(textOf(r)).toMatch(/3 of 3/);
+    expect(r.structuredContent).toMatchObject({
+      results: [{ op: 'add_step', ok: true, step: 2, stepId: '1' }, { ok: true }, { ok: true }],
+    });
+    const c = trpc.controls.get(id);
+    expect(c?.steps['1']?.action_sets.down?.map((e) => e.definitionId)).toEqual(['mute']);
+    expect(c?.steps['0']?.action_sets.down?.map((e) => e.definitionId)).toEqual(['unmute']);
+    expect(trpc.calls.find((x) => x.path === 'controls.steps.add')?.input).toEqual({
+      controlId: id,
+    });
+  });
+
+  it('refuses an action on a step the button does not have', async () => {
+    trpc.addButton(1, 0, 0);
+    const r = await h.call('update_button', {
+      ...low,
+      operations: [{ op: 'add_action', connection_id: 'conn1', action_id: 'x', step: 3 }],
+      dry_run: false,
+    });
+    expect(textOf(r)).toMatch(/0 of 1/);
+    expect(r.structuredContent).toMatchObject({
+      results: [{ ok: false, error: expect.stringMatching(/1 step\(s\), no step 3/) as unknown }],
+    });
+    expect(mutations()).toEqual([]);
+  });
+
+  it('duplicates a step with its actions, then removes one with confirm', async () => {
+    const id = trpc.addButton(1, 0, 0);
+    const c = trpc.controls.get(id);
+    c?.steps['0']?.action_sets.down?.push({
+      id: 'a1',
+      type: 'action',
+      connectionId: 'conn1',
+      definitionId: 'mute',
+      options: {},
+    });
+    const noConfirm = await h.call('update_button', {
+      ...low,
+      operations: [{ op: 'remove_step', step: 1 }],
+      dry_run: false,
+    });
+    expect(textOf(noConfirm)).toMatch(/requires confirm/);
+    const r = await h.call('update_button', {
+      ...low,
+      operations: [
+        { op: 'duplicate_step', step: 1 },
+        { op: 'remove_step', step: 1 },
+      ],
+      dry_run: false,
+      confirm: true,
+    });
+    expect(r.isError, textOf(r)).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({
+      results: [
+        { op: 'duplicate_step', ok: true, stepId: '0', newStep: 2 },
+        { op: 'remove_step', ok: true, stepId: '0' },
+      ],
+    });
+    expect(stepIds(id)).toEqual(['1']);
+    expect(trpc.controls.get(id)?.steps['1']?.action_sets.down?.[0]?.definitionId).toBe('mute');
+  });
+
+  it('reports Companion refusing to remove the last step, and bad step numbers', async () => {
+    const id = trpc.addButton(1, 0, 0);
+    const r = await h.call('update_button', {
+      ...low,
+      operations: [{ op: 'remove_step', step: 1 }],
+      dry_run: false,
+      confirm: true,
+    });
+    expect(r.structuredContent).toMatchObject({
+      results: [{ ok: false, error: expect.stringMatching(/at least one/) as unknown }],
+    });
+    expect(stepIds(id)).toEqual(['0']);
+    for (const op of [
+      { op: 'duplicate_step', step: 0 },
+      { op: 'remove_step' },
+      { op: 'add_step', step: 1 },
+    ]) {
+      const bad = await h.call('update_button', {
+        ...low,
+        operations: [op],
+        dry_run: false,
+        confirm: true,
+      });
+      expect(bad.isError, JSON.stringify(op)).toBe(true);
+      expect(textOf(bad), JSON.stringify(op)).not.toMatch(/written again|too soon|wait/i);
+    }
+  });
+
+  it('reports a step number past the end', async () => {
+    trpc.addButton(1, 0, 0);
+    const r = await h.call('update_button', {
+      ...low,
+      operations: [{ op: 'duplicate_step', step: 2 }],
+      dry_run: false,
+    });
+    expect(r.structuredContent).toMatchObject({
+      results: [{ ok: false, error: expect.stringMatching(/no step 2/) as unknown }],
+    });
+    expect(mutations()).toEqual([]);
   });
 });
